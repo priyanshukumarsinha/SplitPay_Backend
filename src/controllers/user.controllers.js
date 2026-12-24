@@ -4,7 +4,7 @@ import { ApiError, ApiResponse, AsyncHandler, generateAccessToken, generateRefre
 
 import bcrypt from 'bcrypt'
 import { options } from '../constants.js';
-import { findLedger, findOwnGroup } from '../utils/groups.js';
+import { findOwnBalances, findOwnGroup } from '../utils/groups.js';
 import { PUBLIC_USER } from '../utils/publicUser.js';
 
 
@@ -429,14 +429,18 @@ const getFollowing = AsyncHandler(async (req, res) => {
 // get list of all groups user is part of
 const getGroups = AsyncHandler(async (req, res) => {
 
-    const memberships = await prisma.groupMembers.findMany({ where : { userId : req.user.id }, orderBy : { id : 'desc' } });
+    const own = await prisma.groupMembers.findMany({ where : { userId : req.user.id }, orderBy : { id : 'desc' } });
+    const where = { in : own.map((membership) => membership.groupId) };
+
+    const found = await prisma.group.findMany({ where : { id : where } });
+    const memberships = await prisma.groupMembers.findMany({ where : { groupId : where }, select : { groupId : true, user : { select : PUBLIC_USER } }, orderBy : { id : 'asc' } });
+    const balances = await findOwnBalances(prisma, req.user.id);
 
     // each group comes with its members and what this person is owed (above zero) or owes (below zero)
-    const groups = await Promise.all(memberships.map(async ({groupId}) => {
-        const group = await prisma.group.findUnique({ where : { id : groupId } });
-        const {memberIds, balances} = await findLedger(prisma, groupId);
-        const members = await prisma.user.findMany({ where : { id : { in : memberIds } }, select : PUBLIC_USER });
-        return {...group, members, yourBalancePaise : balances.get(req.user.id)};
+    const groups = where.in.map((id) => ({
+        ...found.find((group) => group.id === id),
+        members : memberships.filter(({groupId}) => groupId === id).map(({user}) => user),
+        yourBalancePaise : balances.get(id) ?? 0,
     }));
 
     // send response

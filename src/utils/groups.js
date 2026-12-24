@@ -31,6 +31,22 @@ const findLedger = async (db, groupId) => {
     return { memberIds, expenses, payments, balances: workOutBalances(memberIds, expenses, payments) };
 };
 
+// What one person is owed (above zero) or owes (below zero) in each of their groups.
+// The database adds it up, because the home page would otherwise load every expense of every group.
+const findOwnBalances = async (db, userId) => {
+    const rows = await db.$queryRaw`
+        SELECT groupId, SUM(paise) AS paise FROM (
+            SELECT groupId, amountPaise AS paise FROM Expense WHERE paidById = ${userId}
+            UNION ALL
+            SELECT Expense.groupId, -sharePaise FROM ExpenseShare JOIN Expense ON Expense.id = expenseId WHERE userId = ${userId}
+            UNION ALL
+            SELECT groupId, amountPaise FROM Transaction WHERE senderId = ${userId} AND status = 'SUCCESS'
+            UNION ALL
+            SELECT groupId, -amountPaise FROM Transaction WHERE receiverId = ${userId} AND status = 'SUCCESS'
+        ) AS changes GROUP BY groupId`;
+    return new Map(rows.map(({ groupId, paise }) => [groupId, Number(paise)]));
+};
+
 // Runs a change to a group's money or members. Changes to the same group take turns,
 // so ten fast clicks cannot all pass the same check.
 // The lock must be the first query. MySQL shows a transaction the data as it was at its
@@ -43,4 +59,4 @@ const changeGroup = (db, groupId, change) => {
     });
 };
 
-export { readId, findOwnGroup, findMemberIds, findLedger, changeGroup };
+export { readId, findOwnGroup, findMemberIds, findLedger, findOwnBalances, changeGroup };

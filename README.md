@@ -81,6 +81,8 @@ You need Node.js 20 or later and a MySQL database.
 
 Run `npm test`. The tests use a small in-memory database, so they need no setup.
 
+Speed measurements, with the setup and what they mean, are in [docs/LOAD_TEST.md](docs/LOAD_TEST.md).
+
 ## Known limits
 
 - Groups made before expenses existed had one total, with no record of who paid. That total is not carried over.
