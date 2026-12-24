@@ -15,8 +15,11 @@ import { errorHandler } from "../middlewares/errorHandler.middleware.js"
 
 const AsyncHandler = (requestHandler) => {
     return async (req, res, next) => {
-        Promise.resolve(requestHandler(req, res, next))
-            .catch((err) => next(errorHandler(err, req, res, next)));
+        try {
+            await requestHandler(req, res, next);
+        } catch (err) {
+            errorHandler(err, req, res, next);
+        }
     }
 }
 // Export the AsyncHandler function

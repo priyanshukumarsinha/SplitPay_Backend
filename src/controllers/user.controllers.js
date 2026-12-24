@@ -365,10 +365,8 @@ const changePassword = AsyncHandler(async (req, res) => {
         }
     });
 
-    console.log(user.password)
-
     // compare the old password
-    const isPasswordValid = compareHash(oldPassword, user.password);
+    const isPasswordValid = await compareHash(oldPassword, user.password);
     if(!isPasswordValid) throw new ApiError(401, "Invalid Old Password");
 
     // update the password
