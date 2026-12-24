@@ -1,5 +1,6 @@
 import {prisma} from '../../prisma/index.js'
 import { ApiError, ApiResponse, AsyncHandler } from '../utils/index.js'
+import { PUBLIC_USER } from '../utils/publicUser.js'
 
 // followUser to follow a user : POST /api/follow/:username
 const followUser = AsyncHandler(async (req, res) => {
@@ -50,12 +51,7 @@ const followUser = AsyncHandler(async (req, res) => {
         select: {
             id: true,
             following: {
-                select: {
-                    id: true,
-                    username: true,
-                    photoURL: true,
-                    phoneNumber: true,
-                },
+                select: PUBLIC_USER,
             },
         },
     });

@@ -50,6 +50,9 @@ model User {
   Sender          Transaction[]  @relation("Sender")
   Receiver        Transaction[]  @relation("Receiver")
   Author          message[]      @relation("Author")
+  expensesPaid    Expense[]      @relation("PaidBy")
+  expensesAdded   Expense[]      @relation("AddedBy")
+  expenseShares   ExpenseShare[]
   GroupMember     GroupMembers[]
   refreshToken    String?        @db.VarChar(500)
   // String? means that this field can be null
@@ -67,15 +70,17 @@ model Follow {
 
 model Group {
   id           Int            @id @default(autoincrement())
-  name         String         @unique
+  name         String
   description  String
   adminId      Int
   members      GroupMembers[]
   admin        User           @relation(fields: [adminId], references: [id])
   transactions Transaction[]
+  expenses     Expense[]
   currecy      Currencies     @default(INR)
   groupTypes   GroupTypes     @default(PUBLIC)
   GroupMsg     message[]      @relation("GroupMsg")
+  // Not used any more. The total now comes from the expenses.
   amount       Float          @default(0)
   createdAt    DateTime       @default(now())
   updatedAt    DateTime       @updatedAt
@@ -88,6 +93,7 @@ model GroupMembers {
   group     Group    @relation(fields: [groupId], references: [id])
   userId    Int
   user      User     @relation(fields: [userId], references: [id])
+  // Not used any more. Each expense has its own shares.
   share     Float    @default(0)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -98,9 +104,11 @@ enum GroupTypes {
   PRIVATE
 }
 
+// A payment between two members that settles part of a debt.
+// It only records money that was paid outside the app.
 model Transaction {
   id            Int            @id @default(autoincrement())
-  amount        Float
+  amountPaise   Int
   senderId      Int
   sender        User           @relation(fields: [senderId], references: [id], name: "Sender")
   receiverId    Int
@@ -111,6 +119,33 @@ model Transaction {
   status        Status         @default(PENDING)
   createdAt     DateTime       @default(now())
   updatedAt     DateTime       @updatedAt
+}
+
+// Something one member paid for. Money is kept in whole paise.
+model Expense {
+  id          Int            @id @default(autoincrement())
+  groupId     Int
+  group       Group          @relation(fields: [groupId], references: [id])
+  description String
+  amountPaise Int
+  paidById    Int
+  paidBy      User           @relation(fields: [paidById], references: [id], name: "PaidBy")
+  addedById   Int
+  addedBy     User           @relation(fields: [addedById], references: [id], name: "AddedBy")
+  shares      ExpenseShare[]
+  createdAt   DateTime       @default(now())
+}
+
+// The part of an expense that one person has to pay
+model ExpenseShare {
+  id         Int     @id @default(autoincrement())
+  expenseId  Int
+  expense    Expense @relation(fields: [expenseId], references: [id], onDelete: Cascade)
+  userId     Int
+  user       User    @relation(fields: [userId], references: [id])
+  sharePaise Int
+
+  @@unique([expenseId, userId])
 }
 
 model message {

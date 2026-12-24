@@ -7,7 +7,7 @@
   "scripts": {
     "start": "node src/index.js",
     "dev": "prisma generate && nodemon src/index.js",
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "vitest run",
     "postinstall": "prisma generate"
   },
   "repository": {
@@ -26,18 +26,20 @@
   },
   "homepage": "https://github.com/priyanshukumarsinha/SplitPay_Backend#readme",
   "devDependencies": {
-    "bcrypt": "^5.1.1",
-    "cors": "^2.8.5",
     "nodemon": "^3.1.4",
     "prettier": "^3.3.2",
-    "prisma": "^5.15.1",
-    "vercel": "^34.3.0"
+    "vercel": "^34.3.0",
+    "vitest": "^3.2.7"
   },
   "dependencies": {
     "@prisma/client": "^5.15.1",
+    "bcrypt": "^5.1.1",
+    "body-parser": "^1.20.2",
     "cookie-parser": "^1.4.6",
+    "cors": "^2.8.5",
     "express": "^4.19.2",
     "jsonwebtoken": "^9.0.2",
+    "prisma": "^5.15.1",
     "sequelize": "^6.37.3"
   }
 }

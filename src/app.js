@@ -5,6 +5,7 @@ import cookieParser from 'cookie-parser';
 import {router as userRouter} from './routes/user.routes.js'
 import {router as followRouter} from './routes/follow.routes.js'
 import {router as groupRouter} from './routes/group.routes.js'
+import {router as expenseRouter} from './routes/expense.routes.js'
 import {router as messageRouter} from './routes/message.routes.js'
 
 const app = express();
@@ -42,6 +43,9 @@ app.use('/api', followRouter)
 // The third route is the /api/group route which is handled by the groupRouter.
 // This route will handle all the group-related routes.
 app.use('/api', groupRouter)
+
+// Expenses, payments and balances are handled by the expenseRouter.
+app.use('/api', expenseRouter)
 
 // The fourth route is the /api/message route which is handled by the messageRouter.
 // This route will handle all the message-related routes.

@@ -20,12 +20,12 @@ const errorHandler = (err, req, res, next) => {
     }
 
     // send the error response
+    // details go to the log, not to the caller
+    console.error(err);
     return res?.status(500).json({
         status : "error",
         statusCode : 500,
         message : "Internal Server Error",
-        error : err,
-        errorMsg : err?.message
     });
 
     // we are not calling next() because we are sending the response here
