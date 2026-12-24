@@ -77,6 +77,10 @@ You need Node.js 20 or later and a MySQL database.
    npm run dev
    ```
 
+## Put it online
+
+The [server setup in WebShield](https://github.com/priyanshukumarsinha/WebShield/tree/main/deploy) runs this API and its MySQL database on a small server.
+
 ## Tests
 
 Run `npm test`. The tests use a small in-memory database, so they need no setup.
