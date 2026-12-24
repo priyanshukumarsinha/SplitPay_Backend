@@ -1,106 +1,66 @@
-import {prisma} from '../../prisma/index.js'
-import { ApiError, ApiResponse, AsyncHandler} from '../utils/index.js'
+import { prisma } from '../../prisma/index.js'
+import { ApiError, ApiResponse, AsyncHandler } from '../utils/index.js'
+import { updateShares } from '../utils/shares.js'
 
-// createGroup to create a new group : POST /api/group/create : testing done
+// Returns the amount as a number, or stops with a clear message
+const readAmount = (value) => {
+    const amount = Number(value);
+    if (!Number.isFinite(amount) || amount <= 0) {
+        throw new ApiError(400, 'Amount must be more than zero');
+    }
+    return amount;
+};
+
+// Returns the group, or stops if it is missing or the user is not in it
+const findOwnGroup = async (groupId, userId) => {
+    const group = await prisma.group.findUnique({ where: { id: Number(groupId) } });
+    if (!group) throw new ApiError(404, 'Group not found');
+
+    const membership = await prisma.groupMembers.findFirst({ where: { groupId: group.id, userId } });
+    if (!membership) throw new ApiError(403, 'You are not a member of this group');
+
+    return group;
+};
+
+// createGroup to create a new group : POST /api/group/create
 const createGroup = AsyncHandler(async (req, res) => {
-    // Check if all details are provided : name and amount are necessary
-    console.log(req.body)
+    const { name, description, groupTypes, members } = req.body;
 
-    if (!req.body.name || !req.body.amount) {
+    if (!name || !req.body.amount) {
         throw new ApiError(400, 'Please provide all the details');
     }
+    const amount = readAmount(req.body.amount);
 
-    // Check if the group already exists
-    const existingGroup = await prisma.group.findFirst({
-        where: {
-            name: req.body.name,
-        },
-    });
-
+    const existingGroup = await prisma.group.findFirst({ where: { name } });
     if (existingGroup) {
         throw new ApiError(400, 'Group already exists');
     }
 
-    // Create the group
-    const group = await prisma.group.create({
-        data: {
-            name: req.body.name,
-            description: req.body.description,
-            adminId: req.user.id,
-            currency: req.body.currency,
-            groupTypes: req.body.groupTypes,
-            amount: req.body.amount,
-        }
-    });
+    // The admin is always a member, and nobody is added twice
+    const memberIds = [...new Set([req.user.id, ...(members || []).map(Number)])];
 
-    // Check if the group was created
-    if (!group) {
-        throw new ApiError(500, 'Error while creating the group');
-    }
-
-    // Add the admin to the group
-    await prisma.groupMembers.create({
-        data: {
-            userId: req.user.id,
-            groupId: group.id,
-            share: group.amount,
-        },
-    });
-    
-
-    // Check if members are provided
-    if (req.body.members) {
-        // Loop through the members
-        req.body.members.forEach(async (member) => {
-            // Check if the member already exists
-            const existingMember = await prisma.groupMembers.findFirst({
-                where: {
-                    userId: member,
-                    groupId: group.id,
-                },
-            });
-
-            if (existingMember) {
-                throw new ApiError(400, 'Member already exists');
-            }
-            
-            // Add the member to the group
-            await prisma.groupMembers.create({
-                data: {
-                    userId: member,
-                    groupId: group.id,
-                },
-            });
-
-
-            // Update Share of all Members
-            const totalMembers = await prisma.groupMembers.findMany({
-                where: {
-                    groupId: group.id,
-                },
-            });
-
-            const share = group.amount / (totalMembers.length);
-
-            // Update share in all groupMembers
-            totalMembers.forEach(async (member) => {
-                await prisma.groupMembers.update({
-                    where: {
-                        id: member.id,
-                    },
-                    data: {
-                        share: share,
-                    },
-                });
-            });
-
+    const group = await prisma.$transaction(async (tx) => {
+        const created = await tx.group.create({
+            data: {
+                name,
+                description: description || '',
+                adminId: req.user.id,
+                // the column is spelled "currecy" in the database
+                currecy: req.body.currency || req.body.currecy,
+                groupTypes,
+                amount,
+            },
         });
-    }
 
-    // Send the response
-    const response = new ApiResponse(200, group, 'Group created successfully');
-    return res.status(200).json(response);
-    
+        for (const userId of memberIds) {
+            await tx.groupMembers.create({ data: { userId, groupId: created.id } });
+        }
+
+        await updateShares(tx, created.id);
+        return created;
+    });
+
+    return res.status(200).json(new ApiResponse(200, group, 'Group created successfully'));
 });
 
 // getGroup to get a group : GET /api/group/:id : testing done
@@ -178,204 +138,85 @@ const getGroup = AsyncHandler(async (req, res) => {
 
 // addToGroup to add a member to a group : POST /api/group/add
 const addToGroup = AsyncHandler(async (req, res) => {
-    // Check if the user id and group id are provided
-    if (!req.body.userId || !req.body.groupId) {
+    const { userId, groupId } = req.body;
+
+    if (!userId || !groupId) {
         throw new ApiError(400, 'Please provide the user id and group id');
     }
+    const group = await findOwnGroup(groupId, req.user.id);
+    const newMemberId = Number(userId);
 
-    // Check if the member already exists
-    const existingMember = await prisma.groupMembers.findFirst({
-        where: {
-            userId: req.body.userId,
-            groupId: req.body.groupId,
-        },
-    });
-
+    const existingMember = await prisma.groupMembers.findFirst({ where: { userId: newMemberId, groupId: group.id } });
     if (existingMember) {
         throw new ApiError(400, 'Member already exists');
     }
 
-    // Find the group
-    const group = await prisma.group.findFirst({
-        where: {
-            id: req.body.groupId,
-        },
+    // Add first, then split, so the new member is counted
+    const member = await prisma.$transaction(async (tx) => {
+        const added = await tx.groupMembers.create({ data: { userId: newMemberId, groupId: group.id } });
+        await updateShares(tx, group.id);
+        return tx.groupMembers.findUnique({ where: { id: added.id } });
     });
 
-    // Check if the user is a member of the group
-    const ifGroupMember = await prisma.groupMembers.findFirst({
-        where: {
-            userId: req.user.id,
-            groupId: req.body.groupId,
-        }
-    })
-
-    if (!ifGroupMember) {
-        throw new ApiError(400, 'You are not a member of this group');
-    }
-
-    // Update Share of all Members
-    const totalMembers = await prisma.groupMembers.findMany({
-        where: {
-            groupId: group.id,
-        },
-    });
-
-    const share = group.amount / (totalMembers.length);
-
-    // Update share in all groupMembers
-    totalMembers.forEach(async (member) => {
-        await prisma.groupMembers.update({
-            where: {
-                id: member.id,
-            },
-            data: {
-                share: share,
-            },
-        });
-    });
-
-    // Add the member to the group
-    const member = await prisma.groupMembers.create({
-        data: {
-            userId: req.body.userId,
-            groupId: req.body.groupId,
-            share: share,
-        },
-    });
-
-    // Check if the member was added
-    if (!member) {
-        throw new ApiError(500, 'Error while adding the member');
-    }
-
-    // Send the response
-    const response = new ApiResponse(200, member, 'Member added successfully');
-    return res.status(200).json(response);
+    return res.status(200).json(new ApiResponse(200, member, 'Member added successfully'));
 });
 
 // removeMember to remove a member from a group : DELETE /api/group/remove
+// The admin can remove anyone else. Other members can only leave.
 const removeMember = AsyncHandler(async (req, res) => {
-    // Check if the user id and group id are provided
-    if (!req.body.userId || !req.body.groupId) {
+    const { userId, groupId } = req.body;
+
+    if (!userId || !groupId) {
         throw new ApiError(400, 'Please provide the user id and group id');
     }
+    const group = await findOwnGroup(groupId, req.user.id);
+    const memberId = Number(userId);
 
-    // Find the group
-    const group = await prisma.group.findFirst({
-        where: {
-            id: req.body.groupId,
-        },
-    });
-
-    // Check if the user is a member of the group
-    const ifGroupMember = await prisma.groupMembers.findFirst({
-        where: {
-            userId: req.user.id,
-            groupId: req.body.groupId,
-        }
-    })
-
-    if (!ifGroupMember) {
-        throw new ApiError(400, 'You are not a member of this group');
+    if (group.adminId !== req.user.id && memberId !== req.user.id) {
+        throw new ApiError(403, 'Only the group admin can remove other members');
+    }
+    if (memberId === group.adminId) {
+        throw new ApiError(400, 'The group admin cannot be removed');
     }
 
-    // find groupMember instance id
-    const groupMember = await prisma.groupMembers.findFirst({
-        where: {
-            userId: req.body.userId,
-            groupId: req.body.groupId,
-        },
-    });
-
-    // Remove the member from the group
-    const member = await prisma.groupMembers.delete({
-        where: {
-            id: groupMember.id,
-        },
-    });
-
-    // Check if the member was removed
-    if (!member) {
-        throw new ApiError(500, 'Error while removing the member');
+    const groupMember = await prisma.groupMembers.findFirst({ where: { userId: memberId, groupId: group.id } });
+    if (!groupMember) {
+        throw new ApiError(404, 'This person is not in the group');
     }
 
-    // Update Share of all Members
-    const totalMembers = await prisma.groupMembers.findMany({
-        where: {
-            groupId: group.id,
-        },
+    const member = await prisma.$transaction(async (tx) => {
+        const removed = await tx.groupMembers.delete({ where: { id: groupMember.id } });
+        await updateShares(tx, group.id);
+        return removed;
     });
 
-    const share = group.amount / (totalMembers.length);
-
-    // Update share in all groupMembers
-    totalMembers.forEach(async (member) => {
-        await prisma.groupMembers.update({
-            where: {
-                id: member.id,
-            },
-            data: {
-                share: share,
-            },
-        });
-    });
-
-    // Send the response
-    const response = new ApiResponse(200, member, 'Member removed successfully');
-    return res.status(200).json(response);
+    return res.status(200).json(new ApiResponse(200, member, 'Member removed successfully'));
 });
-
-// deleteGroup to delete a group : DELETE /api/group/delete
 
 // updateGroup to update a group : PUT /api/group/update
 const updateGroup = AsyncHandler(async (req, res) => {
-    // Check if the group id is provided
-    if (!req.body.groupId) {
+    const { groupId, name, description, groupTypes } = req.body;
+
+    if (!groupId) {
         throw new ApiError(400, 'Please provide the group id');
     }
+    const group = await findOwnGroup(groupId, req.user.id);
 
-    // Find the group
-    const group = await prisma.group.findFirst({
-        where: {
-            id: req.body.groupId,
-        },
+    if (group.adminId !== req.user.id) {
+        throw new ApiError(403, 'Only the group admin can change the group');
+    }
+    const amount = req.body.amount === undefined ? undefined : readAmount(req.body.amount);
+
+    const updatedGroup = await prisma.$transaction(async (tx) => {
+        const updated = await tx.group.update({
+            where: { id: group.id },
+            data: { name, description, currecy: req.body.currency || req.body.currecy, groupTypes, amount },
+        });
+        await updateShares(tx, group.id);
+        return updated;
     });
 
-    // Check if the user is a member of the group
-    const ifGroupMember = await prisma.groupMembers.findFirst({
-        where: {
-            userId: req.user.id,
-            groupId: req.body.groupId,
-        }
-    })
-
-    if (!ifGroupMember) {
-        throw new ApiError(400, 'You are not a member of this group');
-    }
-
-    // Update the group
-    const updatedGroup = await prisma.group.update({
-        where: {
-            id: req.body.groupId,
-        },
-        data: {
-            name: req.body.name,
-            description: req.body.description,
-            currency: req.body.currency,
-            groupTypes: req.body.groupTypes,
-            amount: req.body.amount,
-        },
-    });
-
-    // Check if the group was updated
-    if (!updatedGroup) {
-        throw new ApiError(500, 'Error while updating the group');
-    }
-
-    // Send the response
-    const response = new ApiResponse(200, updatedGroup, 'Group updated successfully');
-    return res.status(200).json(response);
+    return res.status(200).json(new ApiResponse(200, updatedGroup, 'Group updated successfully'));
 });
 
-export {createGroup, getGroup, addToGroup, removeMember, updateGroup}
+export { createGroup, getGroup, addToGroup, removeMember, updateGroup }
