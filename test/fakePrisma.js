@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { workOutBalances } from '../src/utils/money.js';
 
 // A small in-memory database for tests. It takes the field names from
 // schema.prisma and refuses any name that is not there.
@@ -104,9 +105,19 @@ export const prisma = {
         prisma.queries.length = 0;
         return work(prisma);
     },
-    $queryRaw: async () => {
-        prisma.queries.push('lock');
-        return [];
+    $queryRaw: async (sql, userId) => {
+        if (sql.join('').includes('FOR UPDATE')) {
+            prisma.queries.push('lock');
+            return [];
+        }
+        // the sum of findOwnBalances, one group at a time
+        return prisma.group.rows.map(({ id: groupId }) => {
+            const expenses = prisma.expense.rows
+                .filter((one) => one.groupId === groupId)
+                .map((one) => ({ ...one, shares: prisma.expenseShare.rows.filter((share) => share.expenseId === one.id) }));
+            const payments = prisma.transaction.rows.filter((one) => one.groupId === groupId && one.status === 'SUCCESS');
+            return { groupId, paise: String(workOutBalances([], expenses, payments).get(userId) ?? 0) };
+        });
     },
 };
 prisma.reset();
