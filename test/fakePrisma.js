@@ -13,8 +13,19 @@ const fieldsOf = (model) =>
         .filter(([name, type]) => type && !name.startsWith('//') && !type.endsWith('[]') && !models.includes(type))
         .map(([name]) => name);
 
+// "following User @relation(fields: [followingId]" gives { following: { model: 'User', by: 'followingId' } }
+const relationsOf = (model) =>
+    Object.fromEntries(
+        [...schema.match(new RegExp(`model ${model} \\{([^}]*)\\}`))[1].matchAll(/^\s*(\w+)\s+(\w+)\s+@relation\(fields: \[(\w+)\]/gm)].map(
+            ([, name, target, by]) => [name, { model: target, by }]
+        )
+    );
+
+const nameOf = (model) => model[0].toLowerCase() + model.slice(1);
+
 const table = (model, defaults = {}) => {
     const fields = fieldsOf(model);
+    const relations = relationsOf(model);
     const rows = [];
     let next = 1;
 
@@ -26,20 +37,53 @@ const table = (model, defaults = {}) => {
     };
     const find = (where = {}) => {
         const wanted = Object.entries(known(where));
-        return rows.filter((row) => wanted.every(([k, v]) => row[k] === v));
+        return rows.filter((row) => wanted.every(([k, v]) => (v?.in ? v.in.includes(row[k]) : row[k] === v)));
+    };
+
+    const read = (where) => {
+        prisma.queries.push('read');
+        return find(where);
+    };
+
+    // Returns only what was asked for, so a test can see what would be sent to a stranger
+    const pick = async (row, { select, include } = {}) => {
+        if (!row) return null;
+        if (include?.shares) return { ...row, shares: await prisma.expenseShare.findMany({ where: { expenseId: row.id } }) };
+        if (!select) return { ...row };
+        const picked = {};
+        for (const [key, wanted] of Object.entries(select)) {
+            if (!wanted) continue;
+            if (relations[key]) {
+                const { model: target, by } = relations[key];
+                picked[key] = await prisma[nameOf(target)].findUnique({
+                    where: { id: row[by] },
+                    select: wanted === true ? undefined : wanted.select,
+                });
+            } else {
+                known({ [key]: true });
+                picked[key] = row[key];
+            }
+        }
+        return picked;
     };
 
     return {
         rows,
-        create: async ({ data }) => {
+        create: async ({ data: { shares, ...data }, ...shape }) => {
             const row = { id: next++, ...defaults, ...known(data) };
             rows.push(row);
-            return { ...row };
+            for (const share of shares?.create ?? []) await prisma.expenseShare.create({ data: { ...share, expenseId: row.id } });
+            return pick(row, shape);
         },
-        findUnique: async ({ where }) => find(where)[0] ?? null,
-        findFirst: async ({ where }) => find(where)[0] ?? null,
-        findMany: async ({ where } = {}) => find(where).map((row) => ({ ...row })),
-        update: async ({ where, data }) => ({ ...Object.assign(find(where)[0], known(data)) }),
+        findUnique: async ({ where, ...shape }) => pick(read(where)[0], shape),
+        findFirst: async ({ where, ...shape }) => pick(read(where)[0], shape),
+        findMany: async ({ where, orderBy, ...shape } = {}) => {
+            prisma.queries.push('read');
+            const found = find(where);
+            if (orderBy?.id === 'desc') found.reverse();
+            return Promise.all(found.map((row) => pick(row, shape)));
+        },
+        update: async ({ where, data, ...shape }) => pick(Object.assign(find(where)[0], known(data)), shape),
         delete: async ({ where }) => rows.splice(rows.indexOf(find(where)[0]), 1)[0],
     };
 };
@@ -47,9 +91,22 @@ const table = (model, defaults = {}) => {
 export const prisma = {
     reset() {
         prisma.user = table('User');
-        prisma.group = table('Group', { amount: 0 });
-        prisma.groupMembers = table('GroupMembers', { share: 0 });
+        prisma.follow = table('Follow');
+        prisma.group = table('Group', { currecy: 'INR' });
+        prisma.groupMembers = table('GroupMembers');
+        prisma.expense = table('Expense');
+        prisma.expenseShare = table('ExpenseShare');
+        prisma.transaction = table('Transaction');
+        prisma.message = table('message');
     },
-    $transaction: (work) => work(prisma),
+    queries: [], // the kinds of query in the last transaction, in order
+    $transaction: (work) => {
+        prisma.queries.length = 0;
+        return work(prisma);
+    },
+    $queryRaw: async () => {
+        prisma.queries.push('lock');
+        return [];
+    },
 };
 prisma.reset();

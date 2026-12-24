@@ -1,5 +1,6 @@
 import {prisma} from '../../prisma/index.js'
 import { ApiError, ApiResponse, AsyncHandler} from '../utils/index.js'
+import { findOwnGroup } from '../utils/groups.js'
 
 // create a new message
 const createMessage = AsyncHandler(async(req, res, next) => {
@@ -18,16 +19,8 @@ const createMessage = AsyncHandler(async(req, res, next) => {
         throw new ApiError(400, "Please provide a receiver (groupID) and message")
     }
 
-    // check if the receiver exists
-    const group = await prisma.group.findUnique({
-        where : {
-            id : parseInt(receiver)
-        }
-    })
-
-    if(!group) {
-        throw new ApiError(404, "Group not found")
-    }
+    // only members can write in a group
+    const group = await findOwnGroup(prisma, receiver, sender.id)
 
     // create the message
     const newMessage = await prisma.message.create({
@@ -39,7 +32,7 @@ const createMessage = AsyncHandler(async(req, res, next) => {
     })
 
     // send the response
-    const response = new ApiResponse(201, "Message sent", newMessage)
+    const response = new ApiResponse(201, newMessage, "Message sent")
     res.status(200).json(response)
 
 })
@@ -54,34 +47,12 @@ const getMessages = AsyncHandler(async(req, res, next) => {
         throw new ApiError(400, "Please provide a group ID")
     }
 
-    // check if the group exists
-    const group = await prisma.group.findUnique({
-        where : {
-            id : parseInt(groupId)
-        }
-    })
-
-    // check if the group exists
-    if(!group) {
-        throw new ApiError(404, "Group not found")
-    }
-
-    // check if the user is a member of the group
-    const member = await prisma.groupMembers.findFirst({
-        where : {
-            groupId : parseInt(groupId),
-            userId : req.user.id
-        }
-    })
-
-    if(!member) {
-        throw new ApiError(403, "You are not a member of this group")
-    }
+    const group = await findOwnGroup(prisma, groupId, req.user.id)
 
     // get all messages in the group
     const messages = await prisma.message.findMany({
         where : {
-            receiverId : parseInt(groupId)
+            receiverId : group.id
         },
         select : {
             id : true,

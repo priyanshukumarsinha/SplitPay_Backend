@@ -4,6 +4,8 @@ import { ApiError, ApiResponse, AsyncHandler, generateAccessToken, generateRefre
 
 import bcrypt from 'bcrypt'
 import { options } from '../constants.js';
+import { findLedger, findOwnGroup } from '../utils/groups.js';
+import { PUBLIC_USER } from '../utils/publicUser.js';
 
 
 // Hash
@@ -70,7 +72,7 @@ const generateAccessRefreshToken = async (userId) => {
 // create a new user : testing done
 const createUser = AsyncHandler(async (req, res) => {
     // take information from req.body
-    const { firstName, lastName, username, email, password, phoneNumber, isEmailVerified, photoURL, dob } = req.body;
+    const { firstName, lastName, username, email, password, phoneNumber, photoURL, dob } = req.body;
 
     // Check for username email and password
     if(!email || !username || !password) throw new ApiError(404, "Please Provide all Fields");
@@ -91,8 +93,8 @@ const createUser = AsyncHandler(async (req, res) => {
             username : username.trim().toLowerCase(),
             email : email.trim().toLowerCase(),
             password : await hashData(password),
-            phoneNumber : phoneNumber || null,
-            isEmailVerified : isEmailVerified || false,
+            phoneNumber : phoneNumber || '', // the column cannot be empty in the database
+            isEmailVerified : false, // nobody can say this about themselves
             photoURL : photoURL || "https://www.gravatar.com/avatar/",
             dob : dob || new Date('01/01/2000'),
         },
@@ -324,19 +326,7 @@ const getUserByUsername = AsyncHandler(async (req, res) => {
         where : {
             username
         },
-        select : {
-            id : true,
-            firstName : true,
-            lastName : true,
-            username : true,
-            email : true,
-            phoneNumber : true,
-            isEmailVerified : true,
-            photoURL : true,
-            dob : true,
-            password : false,
-            refreshToken : false
-        }
+        select : PUBLIC_USER
     });
 
     // throw error if user is not found
@@ -410,7 +400,7 @@ const getFollowers = AsyncHandler(async (req, res) => {
             followingId : req.user.id
         },
         select : {
-            follower : true
+            follower : { select : PUBLIC_USER }
         }
     });
 
@@ -427,7 +417,7 @@ const getFollowing = AsyncHandler(async (req, res) => {
             followerId : req.user.id
         },
         select : {
-            following : true
+            following : { select : PUBLIC_USER }
         }
     });
 
@@ -439,61 +429,15 @@ const getFollowing = AsyncHandler(async (req, res) => {
 // get list of all groups user is part of
 const getGroups = AsyncHandler(async (req, res) => {
 
-    // get the data from group table where the user is part of the group
-    const groups = await prisma.groupMembers.findMany({
-        where : {
-            userId : req.user.id
-        },
-        select : {
-            groupId : true
-        }
-    });
+    const memberships = await prisma.groupMembers.findMany({ where : { userId : req.user.id }, orderBy : { id : 'desc' } });
 
-
-    // replace the groupId with the group details
-    for(let i=0; i<groups.length; i++) {
-        const group = await prisma.group.findUnique({
-            where : {
-                id : groups[i].groupId
-            }
-        });
-        groups[i] = group;
-    }
-
-    // add members to the groups
-    for(let i=0; i<groups.length; i++) {
-        const members = await prisma.groupMembers.findMany({
-            where : {
-                groupId : groups[i].id
-            },
-            select : {
-                userId : true
-            }
-        });
-        // find that user
-        for(let j=0; j<members.length; j++) {
-            const user = await prisma.user.findUnique({
-                where : {
-                    id : members[j].userId
-                },
-                select : {
-                    id : true,
-                    firstName : true,
-                    lastName : true,
-                    username : true,
-                    email : true,
-                    phoneNumber : true,
-                    isEmailVerified : true,
-                    photoURL : true,
-                    dob : true,
-                    password : false,
-                    refreshToken : false
-                }
-            });
-            members[j] = user;
-        }
-        groups[i].members = members;
-    }
+    // each group comes with its members and what this person is owed (above zero) or owes (below zero)
+    const groups = await Promise.all(memberships.map(async ({groupId}) => {
+        const group = await prisma.group.findUnique({ where : { id : groupId } });
+        const {memberIds, balances} = await findLedger(prisma, groupId);
+        const members = await prisma.user.findMany({ where : { id : { in : memberIds } }, select : PUBLIC_USER });
+        return {...group, members, yourBalancePaise : balances.get(req.user.id)};
+    }));
 
     // send response
     const response = new ApiResponse(200, groups, "Groups Fetched Successfully");
@@ -505,16 +449,13 @@ const verifyEmail = AsyncHandler(async (req, res) => {});
 
 // get groupMembers
 const getGroupMembers = AsyncHandler(async (req, res) => {
-    // get the groupId from the params
-    const {groupId} = req.params;
-
-    // check if groupId is provided
-    if(!groupId) throw new ApiError(404, "Please Provide a Group Id");
+    // only members can see who else is in the group
+    const group = await findOwnGroup(prisma, req.params.groupId, req.user.id);
 
     // get the group members
     const groupMembers = await prisma.groupMembers.findMany({
         where : {
-            groupId : parseInt(groupId)
+            groupId : group.id
         }
     });
 
